@@ -21,7 +21,7 @@ use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, Notify};
@@ -35,6 +35,9 @@ const MAX_VIDEO_RETRY_DELAY: Duration = Duration::from_secs(8);
 /// About 130 ms at 60 fps. Beyond that, frames are dropped rather than the delay growing.
 const VIDEO_QUEUE: usize = 8;
 const VIDEO_WRITE_LIMIT: Duration = Duration::from_secs(3);
+/// A text that arrives while the phone is reconnecting waits this long for the PC.
+const PENDING_MESSAGE_AGE: Duration = Duration::from_secs(120);
+const PENDING_MESSAGES_MAX: usize = 50;
 
 #[derive(uniffi::Error, thiserror::Error, Debug)]
 #[uniffi(flat_error)]
@@ -254,6 +257,8 @@ struct State {
     /// Off on the USB cable, which is meant to be the only way.
     no_relay: bool,
     relayed: bool,
+    /// Texts that arrived while there was no connection, oldest first.
+    pending_messages: Vec<(Instant, Message)>,
 }
 
 struct Inner {
@@ -505,6 +510,35 @@ impl Inner {
         self.send(Command::Send(message));
     }
 
+    /// Goes now when the PC is there; otherwise it waits for the next connection.
+    fn queue_phone_message(&self, message: Message) {
+        let mut state = self.state.lock().unwrap();
+        if state.connection_state == Some(ConnectionState::Connected) && state.handle.is_some() {
+            drop(state);
+            self.send_message(message);
+            return;
+        }
+        let now = Instant::now();
+        state.pending_messages.retain(|(at, _)| now.duration_since(*at) < PENDING_MESSAGE_AGE);
+        if state.pending_messages.len() >= PENDING_MESSAGES_MAX {
+            state.pending_messages.remove(0);
+        }
+        state.pending_messages.push((now, message));
+    }
+
+    fn flush_pending_messages(&self) {
+        let pending = {
+            let mut state = self.state.lock().unwrap();
+            if state.connection_state != Some(ConnectionState::Connected) {
+                return;
+            }
+            std::mem::take(&mut state.pending_messages)
+        };
+        for (_, message) in pending {
+            self.send_message(message);
+        }
+    }
+
     fn sync_path(&self, kind: &str) -> PathBuf {
         self.sync_dir.join(format!("{kind}.json"))
     }
@@ -626,6 +660,9 @@ impl Handler for Inner {
                 }
                 let state = if paired { ConnectionState::Connected } else { ConnectionState::Unpaired };
                 self.set_state(state, Some(peer.name));
+                if paired {
+                    self.flush_pending_messages();
+                }
             }
             Event::PairCode { code, .. } => self.listener.on_pair_code(code),
             Event::PairResult { ok, reason, .. } => self.listener.on_pair_result(ok, reason),
@@ -915,6 +952,11 @@ impl LisClient {
 
     pub fn report_ringing(&self, ringing: bool) {
         self.command(Command::Send(Message::PhoneRinging { ringing }));
+    }
+
+    /// A text that arrived on the phone, to show on the PC. Queued until the connection is ready.
+    pub fn send_message(&self, from: String, body: String) {
+        self.inner.queue_phone_message(Message::PhoneMessage { from, body });
     }
 
     /// The document as JSON: the phone's copy, which works without the PC.

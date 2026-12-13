@@ -60,6 +60,7 @@ sealed interface Screen {
 
 data class SetupState(
     val notifications: Boolean = true,
+    val sms: Boolean = true,
     val background: Boolean = true,
     val popUp: Boolean = true,
     val hyperOs: Boolean = false,

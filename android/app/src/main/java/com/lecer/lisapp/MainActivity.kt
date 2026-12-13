@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
             allowPopUp = ::allowPopUp,
             openHyperOsPermissions = ::openHyperOsPermissions,
             askNotifications = ::askNotifications,
+            askSms = ::askSms,
             openNotificationSettings = ::openNotificationSettings,
             askBackground = ::askBackground,
             openAutostart = ::openAutostart,
@@ -177,6 +178,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        Lis.appVisible = true
         SyncService.start(this)
         SyncDocs.checkDay()
     }
@@ -229,6 +231,7 @@ class MainActivity : ComponentActivity() {
         stopCamera()
         SyncDocs.flushAll()
         super.onStop()
+        Lis.appVisible = false
         val leaving = Lis.client.pairedPc() == null || !Prefs.current.keepConnected
         if (leaving && !isChangingConfigurations && !pickingFiles) {
             Lis.client.disconnect()
@@ -319,6 +322,7 @@ class MainActivity : ComponentActivity() {
     private fun refreshSetup() {
         setup = SetupState(
             notifications = granted(Manifest.permission.POST_NOTIFICATIONS),
+            sms = granted(Manifest.permission.RECEIVE_SMS),
             background = getSystemService<PowerManager>()?.isIgnoringBatteryOptimizations(packageName) == true,
             popUp = canOpenFullScreen() && Settings.canDrawOverlays(this),
             hyperOs = Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true),
@@ -345,6 +349,10 @@ class MainActivity : ComponentActivity() {
 
     private fun askNotifications() {
         askPermissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+    }
+
+    private fun askSms() {
+        askPermissions.launch(arrayOf(Manifest.permission.RECEIVE_SMS))
     }
 
     @SuppressLint("BatteryLife")

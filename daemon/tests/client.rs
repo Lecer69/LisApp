@@ -307,8 +307,10 @@ fn nothing_moves_before_pairing() {
 
     app.client.lock_pc();
     app.client.send_stats(stats());
+    app.client.send_message("+1 555 0100".into(), "Not for this PC".into());
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(pc.log("hyprctl"), "");
+    assert_eq!(pc.log("notify-send"), "");
     assert_eq!(rt.block_on(pc.status())["phones"].as_array().unwrap().len(), 0);
 }
 
@@ -1048,6 +1050,34 @@ fn a_low_battery_and_a_full_one_show_on_the_pc() {
     app.client.send_stats(PhoneStats { battery_percent: 99, charging: true, ..stats() });
     app.client.send_stats(PhoneStats { battery_percent: 100, charging: true, ..stats() });
     rt.block_on(pc.log_until("notify-send", "Phone charged"));
+}
+
+#[test]
+fn a_text_from_the_phone_shows_on_the_pc() {
+    let (rt, pc) = start();
+    let app = App::new();
+    app.pair(&rt, &pc);
+
+    app.client.send_message("+1 555 0100".into(), "Dinner at 8".into());
+    let log = rt.block_on(pc.log_until("notify-send", "Dinner at 8"));
+    assert!(log.contains("[Message from +1 555 0100]"), "{log}");
+}
+
+#[test]
+fn a_text_arriving_while_disconnected_waits_for_the_pc() {
+    let (rt, pc) = start();
+    let app = App::new();
+    app.pair(&rt, &pc);
+    app.client.disconnect();
+    app.state(ConnectionState::Disconnected);
+
+    app.client.send_message("+1 555 0100".into(), "Queued at home".into());
+    let paired = app.client.paired_pc().expect("still paired");
+    app.client.connect(paired.host, paired.port);
+    app.state(ConnectionState::Connected);
+
+    let log = rt.block_on(pc.log_until("notify-send", "Queued at home"));
+    assert!(log.contains("[Message from +1 555 0100]"), "{log}");
 }
 
 // Action buttons

@@ -27,6 +27,7 @@ class SettingsActions(
     val allowPopUp: () -> Unit,
     val openHyperOsPermissions: () -> Unit,
     val askNotifications: () -> Unit,
+    val askSms: () -> Unit,
     val openNotificationSettings: () -> Unit,
     val askBackground: () -> Unit,
     val openAutostart: () -> Unit,
@@ -134,6 +135,16 @@ fun SettingsScreen(state: AppState, settings: AppSettings, setup: SetupState, ac
         ) { set { copy(statsSeconds = it) } }
         ToggleRow("Send charging changes at once", "When the charger goes in or comes out", settings.reportCharging) {
             set { copy(reportCharging = it) }
+        }
+
+        SectionHeader("Messages")
+        ToggleRow(
+            "Send texts to the PC",
+            "When one arrives while connected, the PC shows it with notify-send",
+            settings.forwardMessages,
+        ) { set { copy(forwardMessages = it) } }
+        SettingRow("Text messages", "Android only delivers texts to the app once you allow it") {
+            Allowed(setup.sms, onClick = actions.askSms)
         }
 
         SectionHeader("Notifications")

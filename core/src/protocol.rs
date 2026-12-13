@@ -99,6 +99,8 @@ pub enum Message {
     PhoneRinging { ringing: bool },
     /// Take a photo, if the camera is running.
     SnapRequest,
+    /// A text that arrived on the phone, for the PC to show.
+    PhoneMessage { from: String, body: String },
     /// The PC's copy of a document, whenever it changes.
     SyncDoc { kind: String, rev: String, doc: serde_json::Value },
     /// The phone's merged copy, taken only if the PC's is still `based_on`.
@@ -245,6 +247,7 @@ mod tests {
             Message::Actions { actions: vec![ActionInfo { id: "a".into(), name: "Main scene".into() }] },
             Message::UnlockRequest,
             Message::SnapRequest,
+            Message::PhoneMessage { from: "+1 555 0100".into(), body: "Dinner at 8".into() },
             Message::UnlockResponse { nonce: "n".into(), signature: "s".into() },
         ] {
             let frame = Frame::Message(message);
@@ -302,6 +305,7 @@ mod tests {
         assert!(!Message::UnlockRequest.allowed_unpaired());
         assert!(!Message::RunAction { id: "a".into() }.allowed_unpaired());
         assert!(!Message::SnapRequest.allowed_unpaired());
+        assert!(!Message::PhoneMessage { from: "a".into(), body: "b".into() }.allowed_unpaired());
         assert!(!Message::SyncPush { kind: "todo".into(), based_on: String::new(), doc: serde_json::Value::Null }.allowed_unpaired());
         assert!(Message::Ping.allowed_unpaired());
     }

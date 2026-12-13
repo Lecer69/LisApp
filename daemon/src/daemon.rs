@@ -932,6 +932,7 @@ impl Daemon {
                 self.state.lock().unwrap().ringing.insert(peer.fingerprint.clone(), ringing);
                 self.publish_status();
             }
+            Message::PhoneMessage { from, body } => notify(&format!("Message from {from}"), &body),
             Message::SyncPush { kind, based_on, doc } => self.on_sync_push(&peer.fingerprint, kind, &based_on, doc),
             Message::MediaControl { action } => self.media.control(action),
             Message::RunAction { id } => self.run_action(&peer.fingerprint, id),

@@ -1,7 +1,7 @@
 # Lis App
 
-Connects an Android phone to a lis desktop over the local network, a USB cable, or a relay server: phone stats and
-battery alerts on the PC, files both ways, locking and unlocking the PC from the phone, finding the
+Connects an Android phone to a lis desktop over the local network, a USB cable, or a relay server: phone stats,
+battery alerts and texts on the PC, files both ways, locking and unlocking the PC from the phone, finding the
 phone, the shell's todos, notes, goals and calendar on the phone, the PC's media on the phone's lock screen,
 action buttons, and the phone's camera as an OBS source, with photos from it straight to the PC. It
 replaces KDE Connect and DroidCam for these.
@@ -73,16 +73,17 @@ sudo ufw allow from 192.168.0.0/16 to any port 5353 proto udp
 1. In the shell: Settings, Phone Sync, turn it on, press Pair.
 2. In the app: choose the PC, or enter its address.
 3. Check that both show the same code, and accept on both.
-4. In the app's Settings (the gear on its home screen), allow notifications, background use and, on
-   HyperOS, Autostart. The gear has a red dot while something it needs isn't allowed.
+4. In the app's Settings (the gear on its home screen), allow notifications, texts, background use and,
+   on HyperOS, Autostart. The gear has a red dot while something it needs isn't allowed.
 
 ## Settings
 
 The gear on the app's home screen. Besides the permissions above, it sets the theme (the system's, dark
 or light), what the home screen shows, whether the connection lasts when you leave the app and starts
-with the phone, how often the phone's figures go to the PC, which notifications show, the PC's media on
-the lock screen and its volume step, how long and how loud Find my phone rings, the camera's defaults,
-and the first day of the calendar's week. It also shows the paired PC, and unpairs it.
+with the phone, how often the phone's figures go to the PC, whether texts go to the PC, which
+notifications show, the PC's media on the lock screen and its volume step, how long and how loud Find my
+phone rings, the camera's defaults, and the first day of the calendar's week. It also shows the paired PC,
+and unpairs it.
 
 ## Find my phone
 
@@ -93,6 +94,16 @@ Not Disturb can still mute alarms.
 
 The PC notifies you once when the phone's battery falls to 20% and to 10%, and when it's charged to
 100%.
+
+## Messages
+
+A text that arrives while the phone is connected shows on the PC through `notify-send`, titled with its
+sender. If the connection isn't up, the app opens it just long enough to deliver the text, then closes
+it again unless the app is open or **Stay connected in the background** is on.
+
+Allow texts in the app's Settings: Android only delivers them to the app once it's allowed. When the
+connection is over the relay, texts still go through, as only files, the camera and photos are off
+there. Turn **Send texts to the PC** off to keep them on the phone.
 
 ## Todos, notes, goals and calendar
 

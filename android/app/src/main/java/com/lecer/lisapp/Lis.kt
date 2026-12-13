@@ -57,6 +57,10 @@ object Lis {
     private lateinit var appContext: Context
     private var wantsPairing = false
 
+    /** Whether a screen of the app is showing, so a one-off connection can be closed after a text. */
+    @Volatile
+    var appVisible = false
+
     /** So a camera the PC turned away stops encoding, on the screen that owns it. */
     var onCameraRefused: (() -> Unit)? = null
 
