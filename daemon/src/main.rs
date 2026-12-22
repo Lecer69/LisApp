@@ -2,6 +2,7 @@
 
 mod actions;
 mod camera;
+mod chat;
 mod daemon;
 mod ipc;
 mod media;

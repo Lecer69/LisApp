@@ -12,9 +12,12 @@ import androidx.core.content.getSystemService
 import uniffi.lis_ffi.MediaInfo
 
 object Notifications {
+    const val EXTRA_SCREEN = "screen"
+    const val SCREEN_CHAT = "chat"
     const val SERVICE_ID = 1
     private const val SERVICE_CHANNEL = "connection"
     private const val FILES_CHANNEL = "files"
+    private const val CHAT_CHANNEL = "chat"
     private const val MEDIA_CHANNEL = "media"
     private const val RING_CHANNEL = "ring"
     private const val LOCK_CHANNEL = "pc_lock"
@@ -25,6 +28,7 @@ object Notifications {
     private const val LOCK_ID = 4
     private const val PROMPT_ID = 5
     private const val PC_ON_ID = 6
+    private const val CHAT_ID = 7
     private const val PROMPT_SHOWS_MS = 30_000L
 
     fun createChannels(context: Context) {
@@ -34,6 +38,9 @@ object Notifications {
         )
         manager.createNotificationChannel(
             NotificationChannel(FILES_CHANNEL, "Files", NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHAT_CHANNEL, "Chat messages", NotificationManager.IMPORTANCE_HIGH),
         )
         manager.createNotificationChannel(
             NotificationChannel(MEDIA_CHANNEL, "PC media", NotificationManager.IMPORTANCE_LOW),
@@ -89,6 +96,29 @@ object Notifications {
             .setAutoCancel(true)
             .build()
         context.getSystemService<NotificationManager>()?.notify(FILE_ID_BASE + id, notification)
+    }
+
+    fun showChat(context: Context, pcName: String, body: String) {
+        if (!Prefs.current.notifyChat) return
+        val open = PendingIntent.getActivity(
+            context,
+            CHAT_ID,
+            Intent(context, MainActivity::class.java).putExtra(EXTRA_SCREEN, SCREEN_CHAT),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = Notification.Builder(context, CHAT_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Chat from $pcName")
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        context.getSystemService<NotificationManager>()?.notify(CHAT_ID, notification)
+    }
+
+    fun cancelChat(context: Context) {
+        context.getSystemService<NotificationManager>()?.cancel(CHAT_ID)
     }
 
     fun showMedia(context: Context, token: MediaSession.Token, info: MediaInfo, art: Bitmap?) {

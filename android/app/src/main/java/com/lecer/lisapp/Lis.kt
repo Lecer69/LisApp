@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import uniffi.lis_ffi.ActionButton
+import uniffi.lis_ffi.ChatEntry
 import uniffi.lis_ffi.ClientListener
 import uniffi.lis_ffi.ConnectionState
 import uniffi.lis_ffi.LisClient
@@ -45,6 +46,8 @@ data class AppState(
     val relayed: Boolean = false,
     /** The PC named a relay server, so Wi-Fi being off doesn't pause anything. */
     val hasRelay: Boolean = false,
+    val chat: List<ChatEntry> = emptyList(),
+    val chatUnread: Int = 0,
 )
 
 /** The one client for the process, and the state the screens and the service read. */
@@ -60,6 +63,10 @@ object Lis {
     /** Whether a screen of the app is showing, so a one-off connection can be closed after a text. */
     @Volatile
     var appVisible = false
+
+    /** Suppresses chat notifications while the chat screen is open on screen. */
+    @Volatile
+    var chatVisible = false
 
     /** So a camera the PC turned away stops encoding, on the screen that owns it. */
     var onCameraRefused: (() -> Unit)? = null
@@ -86,7 +93,7 @@ object Lis {
         Notifications.createChannels(appContext)
         client = LisClient(appContext.filesDir.absolutePath, deviceName(appContext), Listener())
         val usb = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean(PREFERENCE_USB, false)
-        update { copy(usbMode = usb, unlockKey = Unlocker.hasKey(), camera = camera.copy(front = Prefs.current.cameraFront)) }
+        update { copy(usbMode = usb, unlockKey = Unlocker.hasKey(), camera = camera.copy(front = Prefs.current.cameraFront), chat = client.chatMessages()) }
         refreshRelay()
         refreshPaired()
         SyncDocs.reloadAll()
@@ -161,9 +168,15 @@ object Lis {
     fun unpair() {
         client.unpair()
         refreshPaired()
-        update { copy(pcStats = null, pcName = null) }
+        update { copy(pcStats = null, pcName = null, chat = emptyList(), chatUnread = 0) }
+        Notifications.cancelChat(appContext)
         SyncDocs.clear()
         refreshRelay()
+    }
+
+    fun markChatRead() {
+        update { copy(chatUnread = 0) }
+        Notifications.cancelChat(appContext)
     }
 
     private const val PREFERENCE_PC_BOOT = "pc_boot_at"
@@ -318,6 +331,17 @@ object Lis {
             update { copy(relayed = relayed) }
             // The PC only names its relay once connected, so this is when it's known
             refreshRelay()
+        }
+
+        override fun onChatChanged() {
+            update { copy(chat = client.chatMessages()) }
+        }
+
+        override fun onChatMessage(message: ChatEntry) {
+            if (!chatVisible) {
+                update { copy(chatUnread = chatUnread + 1) }
+                Notifications.showChat(appContext, pcLabel(), message.body)
+            }
         }
     }
 }

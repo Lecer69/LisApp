@@ -4,9 +4,10 @@
 mod bitrate;
 
 use bitrate::BitrateGovernor;
+use lis_core::chat::ChatHistory;
 use lis_core::identity::{write_private, Identity};
 use lis_core::names::safe_file_name;
-use lis_core::protocol::{self, FileOffer, MediaAction, Message};
+use lis_core::protocol::{self, ChatMessage, FileOffer, MediaAction, Message};
 use lis_core::relay;
 use lis_core::session::{self, Command, Event, Handle, Handler, Local, Peer, Role, Timing};
 use lis_core::sync;
@@ -21,7 +22,7 @@ use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, Notify};
@@ -172,6 +173,20 @@ pub struct VideoFeedback {
     pub bitrate: Option<u32>,
 }
 
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct ChatEntry {
+    pub id: String,
+    pub from_phone: bool,
+    pub body: String,
+    pub sent_at_ms: i64,
+}
+
+impl From<ChatMessage> for ChatEntry {
+    fn from(message: ChatMessage) -> Self {
+        Self { id: message.id, from_phone: message.from_phone, body: message.body, sent_at_ms: message.sent_at_ms }
+    }
+}
+
 /// Called from Rust's threads. None of these may block for long.
 #[uniffi::export(callback_interface)]
 pub trait ClientListener: Send + Sync {
@@ -206,6 +221,10 @@ pub trait ClientListener: Send + Sync {
     /// Whether the connection goes through the relay server, where files and the camera are off.
     /// Also when the PC names another relay: read it again with `relay`.
     fn on_route(&self, relayed: bool);
+    /// The chat history changed: read it again with `chat_messages`.
+    fn on_chat_changed(&self);
+    /// A new chat message arrived from the PC.
+    fn on_chat_message(&self, message: ChatEntry);
 }
 
 struct VideoLink {
@@ -269,9 +288,11 @@ struct Inner {
     pc_path: PathBuf,
     relay_path: PathBuf,
     sync_dir: PathBuf,
+    chat_path: PathBuf,
     listener: Box<dyn ClientListener>,
     state: Mutex<State>,
     sync: Mutex<HashMap<String, SyncSide>>,
+    chat: Mutex<ChatHistory>,
     runtime: tokio::runtime::Handle,
     wake: Notify,
 }
@@ -602,6 +623,26 @@ impl Inner {
         self.sync.lock().unwrap().clear();
         let _ = fs::remove_dir_all(&self.sync_dir);
     }
+
+    fn save_chat(&self, chat: &ChatHistory) {
+        match serde_json::to_vec(chat) {
+            Ok(bytes) => {
+                if let Err(error) = write_private(&self.chat_path, &bytes) {
+                    eprintln!("lis: can't save chat history: {error}");
+                }
+            }
+            Err(error) => eprintln!("lis: can't encode chat history: {error}"),
+        }
+    }
+
+    fn forget_chat(&self) {
+        *self.chat.lock().unwrap() = ChatHistory::default();
+        let _ = fs::remove_file(&self.chat_path);
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64)
 }
 
 fn is_loopback(host: &str) -> bool {
@@ -637,6 +678,8 @@ impl Handler for Inner {
         drop(state);
         // Another PC's documents would otherwise merge into these
         self.forget_sync();
+        self.forget_chat();
+        self.listener.on_chat_changed();
         if let Some(video) = video {
             video.task.abort();
             self.listener.on_video_state(VideoState::Refused { reason: "This phone is no longer paired".to_string() });
@@ -662,6 +705,8 @@ impl Handler for Inner {
                 self.set_state(state, Some(peer.name));
                 if paired {
                     self.flush_pending_messages();
+                    let sync_msg = self.chat.lock().unwrap().sync_message();
+                    self.send_message(sync_msg);
                 }
             }
             Event::PairCode { code, .. } => self.listener.on_pair_code(code),
@@ -715,6 +760,50 @@ impl Inner {
                 let info = (!host.is_empty() && port != 0).then_some(RelayInfo { host, port, password });
                 self.set_relay(info);
             }
+            Message::ChatMessage(mut message) => {
+                message.from_phone = false;
+                let added = {
+                    let mut chat = self.chat.lock().unwrap();
+                    let added = chat.receive_message(message.clone());
+                    if added {
+                        self.save_chat(&chat);
+                    }
+                    added
+                };
+                if added {
+                    self.listener.on_chat_changed();
+                    self.listener.on_chat_message(message.into());
+                }
+            }
+            Message::ChatDelete { ids } => {
+                let changed = {
+                    let mut chat = self.chat.lock().unwrap();
+                    let changed = chat.delete_ids(&ids);
+                    if changed {
+                        self.save_chat(&chat);
+                    }
+                    changed
+                };
+                if changed {
+                    self.listener.on_chat_changed();
+                }
+            }
+            Message::ChatSync { messages, deleted } => {
+                let result = {
+                    let mut chat = self.chat.lock().unwrap();
+                    let result = chat.merge_sync(messages, deleted);
+                    if result.changed {
+                        self.save_chat(&chat);
+                    }
+                    result
+                };
+                if result.changed {
+                    self.listener.on_chat_changed();
+                    for message in result.added.into_iter().filter(|m| !m.from_phone) {
+                        self.listener.on_chat_message(message.into());
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -763,6 +852,7 @@ impl LisClient {
         let pc_path = dir.join("pc.json");
         let relay_path = dir.join("relay.json");
         let sync_dir = dir.join("sync");
+        let chat_path = dir.join("chat.json");
         let docs = sync::KINDS
             .iter()
             .filter_map(|kind| {
@@ -770,6 +860,8 @@ impl LisClient {
                 Some(((*kind).to_string(), serde_json::from_slice(&bytes).ok()?))
             })
             .collect();
+        let mut chat: ChatHistory = fs::read(&chat_path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        chat.sanitize();
         let relay = fs::read(&relay_path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
         let state = State { pc: load_pc(&pc_path), relay, ..Default::default() };
         let inner = Arc::new(Inner {
@@ -780,9 +872,11 @@ impl LisClient {
             pc_path,
             relay_path,
             sync_dir,
+            chat_path,
             listener,
             state: Mutex::new(state),
             sync: Mutex::new(docs),
+            chat: Mutex::new(chat),
             runtime: runtime.handle().clone(),
             wake: Notify::new(),
         });
@@ -957,6 +1051,52 @@ impl LisClient {
     /// A text that arrived on the phone, to show on the PC. Queued until the connection is ready.
     pub fn send_message(&self, from: String, body: String) {
         self.inner.queue_phone_message(Message::PhoneMessage { from, body });
+    }
+
+    pub fn chat_messages(&self) -> Vec<ChatEntry> {
+        self.inner.chat.lock().unwrap().messages.iter().cloned().map(ChatEntry::from).collect()
+    }
+
+    pub fn chat_send(&self, body: String) -> Result<ChatEntry, LisError> {
+        let message = {
+            let mut chat = self.inner.chat.lock().unwrap();
+            let message = chat.append_local(true, body, now_ms()).map_err(failed)?;
+            self.inner.save_chat(&chat);
+            message
+        };
+        self.inner.send_message(Message::ChatMessage(message.clone()));
+        self.inner.listener.on_chat_changed();
+        Ok(message.into())
+    }
+
+    pub fn chat_delete(&self, id: String) {
+        let changed = {
+            let mut chat = self.inner.chat.lock().unwrap();
+            let changed = chat.delete_ids(&[id.clone()]);
+            if changed {
+                self.inner.save_chat(&chat);
+            }
+            changed
+        };
+        if changed {
+            self.inner.send_message(Message::ChatDelete { ids: vec![id] });
+            self.inner.listener.on_chat_changed();
+        }
+    }
+
+    pub fn chat_clear(&self) {
+        let ids = {
+            let mut chat = self.inner.chat.lock().unwrap();
+            let ids = chat.clear();
+            if !ids.is_empty() {
+                self.inner.save_chat(&chat);
+            }
+            ids
+        };
+        if !ids.is_empty() {
+            self.inner.send_message(Message::ChatDelete { ids });
+            self.inner.listener.on_chat_changed();
+        }
     }
 
     /// The document as JSON: the phone's copy, which works without the PC.

@@ -154,6 +154,9 @@ fun SettingsScreen(state: AppState, settings: AppSettings, setup: SetupState, ac
         ToggleRow("Finished transfers", "When a file is sent, or saved to Downloads", settings.notifyFiles) {
             set { copy(notifyFiles = it) }
         }
+        ToggleRow("Chat messages", "When a message arrives from the PC", settings.notifyChat) {
+            set { copy(notifyChat = it) }
+        }
         ToggleRow("PC is locked", "Tap it to unlock with your fingerprint", settings.notifyPcLocked) {
             set { copy(notifyPcLocked = it) }
         }

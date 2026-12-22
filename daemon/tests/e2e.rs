@@ -5,7 +5,7 @@ mod common;
 use common::{Pc, WAIT};
 
 use lis_core::identity::Identity;
-use lis_core::protocol::{FileOffer, Message, PhoneStats};
+use lis_core::protocol::{ChatMessage, FileOffer, Message, PhoneStats};
 use lis_core::session::{run, Command, Event, Handle, Handler, Local, Peer, Role, Timing};
 use lis_core::tls;
 use serde_json::json;
@@ -453,4 +453,99 @@ async fn a_bad_document_from_a_phone_changes_nothing_and_it_is_told() {
     phone.send(Message::SyncPush { kind: "../../.ssh/config".into(), based_on: String::new(), doc: json!([]) }).await;
     phone.until(|event| matches!(event, Event::Message { message: Message::SyncRejected { kind, .. }, .. } if kind.contains("ssh"))).await;
     assert!(!pc.home.path().join(".ssh").exists());
+}
+
+#[tokio::test]
+async fn chat_messages_flow_both_ways_and_persist_across_restarts() {
+    let (mut pc, mut phone) = paired().await;
+    let mut events = pc.events().await;
+    pc.status().await;
+
+    // Phone lies about from_phone=false; the daemon must enforce from_phone=true
+    phone.send(Message::ChatMessage(ChatMessage {
+        id: "p1".into(),
+        from_phone: false,
+        body: "https://example.com 🔥".into(),
+        sent_at_ms: 1000,
+    })).await;
+
+    timeout(WAIT, async {
+        loop {
+            let line = events.next_line().await.unwrap().unwrap();
+            let ev: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if ev["event"] == json!("chat_message") && ev["message"]["id"] == json!("p1") {
+                assert_eq!(ev["message"]["from_phone"], json!(true));
+                assert_eq!(ev["message"]["body"], json!("https://example.com 🔥"));
+                break;
+            }
+        }
+    }).await.unwrap();
+    pc.log_until("notify-send", "Chat from Test Phone").await;
+
+    // Suppress notifications while chat is open in the shell
+    pc.ok(json!({ "cmd": "chat_open", "open": true })).await;
+    phone.send(Message::ChatMessage(ChatMessage {
+        id: "p2".into(),
+        from_phone: true,
+        body: "quiet message".into(),
+        sent_at_ms: 2000,
+    })).await;
+    for _ in 0..200 {
+        let list = pc.ok(json!({ "cmd": "chat_list" })).await;
+        if list["messages"].as_array().unwrap().len() == 2 {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!pc.log("notify-send").contains("quiet message"));
+
+    let sent = pc.ok(json!({ "cmd": "chat_send", "body": "reply 👋" })).await;
+    let pc_id = sent["message"]["id"].as_str().unwrap().to_string();
+    let got = phone.until(|e| matches!(e, Event::Message { message: Message::ChatMessage(_), .. })).await;
+    match got {
+        Event::Message { message: Message::ChatMessage(m), .. } => {
+            assert_eq!(m.id, pc_id);
+            assert!(!m.from_phone);
+            assert_eq!(m.body, "reply 👋");
+        }
+        _ => unreachable!(),
+    }
+
+    let mode = std::fs::metadata(pc.data("chat.json")).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
+    pc.restart().await;
+    let after = pc.ok(json!({ "cmd": "chat_list" })).await;
+    assert_eq!(after["messages"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn unpaired_phone_cannot_send_chat() {
+    let pc = start().await;
+    let mut phone = Phone::connect(&pc).await;
+    phone.until(|e| matches!(e, Event::Connected { paired: false, .. })).await;
+    phone.send(Message::ChatMessage(ChatMessage {
+        id: "stranger".into(),
+        from_phone: true,
+        body: "spam".into(),
+        sent_at_ms: 1,
+    })).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(pc.log("notify-send"), "");
+    assert!(!pc.data("chat.json").exists());
+}
+
+#[tokio::test]
+async fn chat_delete_and_clear_sync_both_ways() {
+    let (pc, mut phone) = paired().await;
+    let m1 = pc.ok(json!({ "cmd": "chat_send", "body": "one" })).await["message"]["id"].as_str().unwrap().to_string();
+    let m2 = pc.ok(json!({ "cmd": "chat_send", "body": "two" })).await["message"]["id"].as_str().unwrap().to_string();
+    phone.until(|e| matches!(e, Event::Message { message: Message::ChatMessage(m), .. } if m.id == m2)).await;
+
+    pc.ok(json!({ "cmd": "chat_delete", "message_id": m1 })).await;
+    phone.until(|e| matches!(e, Event::Message { message: Message::ChatDelete { ids }, .. } if *ids == vec![m1.clone()])).await;
+
+    pc.ok(json!({ "cmd": "chat_clear" })).await;
+    phone.until(|e| matches!(e, Event::Message { message: Message::ChatDelete { ids }, .. } if *ids == vec![m2.clone()])).await;
+    assert!(pc.ok(json!({ "cmd": "chat_list" })).await["messages"].as_array().unwrap().is_empty());
 }

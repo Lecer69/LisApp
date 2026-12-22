@@ -55,6 +55,7 @@ sealed interface Screen {
     data object Settings : Screen
     data object Camera : Screen
     data object Logs : Screen
+    data object Chat : Screen
     data class Organizer(val page: OrganizerPage) : Screen
 }
 
@@ -75,6 +76,7 @@ class ScreenActions(
     val lockPc: () -> Unit,
     val sendFile: () -> Unit,
     val openCamera: () -> Unit,
+    val openChat: () -> Unit,
     val openPage: (OrganizerPage) -> Unit,
     val openSettings: () -> Unit,
     val openLogs: () -> Unit,
@@ -241,6 +243,7 @@ private fun HomeScreen(state: AppState, settings: AppSettings, setup: SetupState
 
     ScreenColumn {
         ScreenHeader(name, shortStatus(state)) {
+            IconTap(R.drawable.ic_chat, "Chat", actions.openChat, dot = state.chatUnread > 0)
             IconTap(R.drawable.ic_logs, "Logs", actions.openLogs)
             SettingsButton(setup, actions.openSettings)
         }

@@ -74,6 +74,14 @@ pub struct ActionInfo {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ChatMessage {
+    pub id: String,
+    pub from_phone: bool,
+    pub body: String,
+    pub sent_at_ms: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Message {
     Hello { protocol: u32, name: String },
@@ -127,6 +135,12 @@ pub enum Message {
     UnlockResult { ok: bool, reason: String },
     /// The relay server for when the phone can't reach the PC directly; an empty host for none.
     RelayInfo { host: String, port: u16, password: String },
+    /// One message in the phone-PC chat.
+    ChatMessage(ChatMessage),
+    /// Messages deleted or cleared on one device.
+    ChatDelete { ids: Vec<String> },
+    /// Sent on connecting so both sides catch up on messages or clears from while offline.
+    ChatSync { messages: Vec<ChatMessage>, deleted: Vec<String> },
     /// From a newer version of the other device. Ignored, so it doesn't end the connection.
     #[serde(other)]
     Unknown,
@@ -249,6 +263,17 @@ mod tests {
             Message::SnapRequest,
             Message::PhoneMessage { from: "+1 555 0100".into(), body: "Dinner at 8".into() },
             Message::UnlockResponse { nonce: "n".into(), signature: "s".into() },
+            Message::ChatMessage(ChatMessage {
+                id: "1-abc".into(),
+                from_phone: true,
+                body: "https://example.com 🔥".into(),
+                sent_at_ms: 1_730_000_000_000,
+            }),
+            Message::ChatDelete { ids: vec!["1-abc".into()] },
+            Message::ChatSync {
+                messages: vec![ChatMessage { id: "1-abc".into(), from_phone: false, body: "hi 👋".into(), sent_at_ms: 1 }],
+                deleted: vec!["0".into()],
+            },
         ] {
             let frame = Frame::Message(message);
             assert_eq!(round_trip(frame.clone()).await, frame);
@@ -307,6 +332,9 @@ mod tests {
         assert!(!Message::SnapRequest.allowed_unpaired());
         assert!(!Message::PhoneMessage { from: "a".into(), body: "b".into() }.allowed_unpaired());
         assert!(!Message::SyncPush { kind: "todo".into(), based_on: String::new(), doc: serde_json::Value::Null }.allowed_unpaired());
+        assert!(!Message::ChatMessage(ChatMessage { id: "1".into(), from_phone: true, body: "hi".into(), sent_at_ms: 1 }).allowed_unpaired());
+        assert!(!Message::ChatDelete { ids: vec!["1".into()] }.allowed_unpaired());
+        assert!(!Message::ChatSync { messages: vec![], deleted: vec![] }.allowed_unpaired());
         assert!(Message::Ping.allowed_unpaired());
     }
 }

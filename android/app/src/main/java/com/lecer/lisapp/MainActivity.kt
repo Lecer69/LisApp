@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
             lockPc = { Lis.client.lockPc() },
             sendFile = ::sendFile,
             openCamera = ::openCamera,
+            openChat = { screen = Screen.Chat },
             openPage = { screen = Screen.Organizer(it) },
             openSettings = { screen = Screen.Settings },
             openLogs = { screen = Screen.Logs },
@@ -125,6 +126,11 @@ class MainActivity : ComponentActivity() {
             val settings by Prefs.settings.collectAsState()
             val light = settings.theme.light(isSystemInDarkTheme())
             LaunchedEffect(light) { styleWindow(light) }
+            LaunchedEffect(screen) {
+                val onChat = screen == Screen.Chat && Lis.appVisible
+                Lis.chatVisible = onChat
+                if (onChat) Lis.markChatRead()
+            }
 
             LisTheme(light) {
                 AnimatedContent(
@@ -150,6 +156,10 @@ class MainActivity : ComponentActivity() {
                         Screen.Logs -> {
                             BackHandler { screen = Screen.Home }
                             LogsScreen { screen = Screen.Home }
+                        }
+                        Screen.Chat -> {
+                            BackHandler { screen = Screen.Home }
+                            ChatScreen(state) { screen = Screen.Home }
                         }
                         Screen.Settings -> {
                             BackHandler { screen = Screen.Home }
@@ -179,6 +189,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Lis.appVisible = true
+        Lis.chatVisible = screen == Screen.Chat
+        if (Lis.chatVisible) Lis.markChatRead()
         SyncService.start(this)
         SyncDocs.checkDay()
     }
@@ -232,6 +244,7 @@ class MainActivity : ComponentActivity() {
         SyncDocs.flushAll()
         super.onStop()
         Lis.appVisible = false
+        Lis.chatVisible = false
         val leaving = Lis.client.pairedPc() == null || !Prefs.current.keepConnected
         if (leaving && !isChangingConfigurations && !pickingFiles) {
             Lis.client.disconnect()
@@ -306,12 +319,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleShare(intent: Intent?) {
+        if (intent?.getStringExtra(Notifications.EXTRA_SCREEN) == Notifications.SCREEN_CHAT) {
+            intent.removeExtra(Notifications.EXTRA_SCREEN)
+            if (Lis.client.pairedPc() != null) screen = Screen.Chat
+        }
         val uris: List<Uri> = when (intent?.action) {
             Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
             Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             else -> emptyList()
         }
-        uris.forEach { Transfers.send(this, it) }
+        if (uris.isNotEmpty()) {
+            uris.forEach { Transfers.send(this, it) }
+        } else if (intent?.action == Intent.ACTION_SEND && Lis.client.pairedPc() != null) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            if (sharedText.isNotEmpty()) {
+                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+                val body = if (subject.isNotEmpty() && !sharedText.contains(subject)) "$subject\n$sharedText" else sharedText
+                runCatching { Lis.client.chatSend(body) }
+                screen = Screen.Chat
+            }
+        }
         // Not again on rotation
         intent?.action = null
     }

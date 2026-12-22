@@ -23,6 +23,7 @@ data class AppSettings(
     val reportCharging: Boolean = true,
     val pauseWithoutWifi: Boolean = true,
     val notifyFiles: Boolean = true,
+    val notifyChat: Boolean = true,
     val forwardMessages: Boolean = true,
     val notifyPcLocked: Boolean = true,
     val notifyPcOn: Boolean = true,
@@ -81,6 +82,7 @@ object Prefs {
             reportCharging = json.optBoolean("reportCharging", d.reportCharging),
             pauseWithoutWifi = json.optBoolean("pauseWithoutWifi", d.pauseWithoutWifi),
             notifyFiles = json.optBoolean("notifyFiles", d.notifyFiles),
+            notifyChat = json.optBoolean("notifyChat", d.notifyChat),
             forwardMessages = json.optBoolean("forwardMessages", d.forwardMessages),
             notifyPcLocked = json.optBoolean("notifyPcLocked", d.notifyPcLocked),
             notifyPcOn = json.optBoolean("notifyPcOn", d.notifyPcOn),
@@ -112,6 +114,7 @@ object Prefs {
         .put("reportCharging", settings.reportCharging)
         .put("pauseWithoutWifi", settings.pauseWithoutWifi)
         .put("notifyFiles", settings.notifyFiles)
+        .put("notifyChat", settings.notifyChat)
         .put("forwardMessages", settings.forwardMessages)
         .put("notifyPcLocked", settings.notifyPcLocked)
         .put("notifyPcOn", settings.notifyPcOn)

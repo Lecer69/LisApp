@@ -26,14 +26,14 @@ pub async fn serve(listener: UnixListener, daemon: Arc<Daemon>) {
     loop {
         let Ok((stream, _)) = listener.accept().await else { continue };
         let daemon = daemon.clone();
-        tokio::spawn(async move { client(stream, daemon).await });
+        let events = daemon.subscribe();
+        tokio::spawn(async move { client(stream, daemon, events).await });
     }
 }
 
-async fn client(stream: UnixStream, daemon: Arc<Daemon>) {
+async fn client(stream: UnixStream, daemon: Arc<Daemon>, mut events: tokio::sync::broadcast::Receiver<String>) {
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
-    let mut events = daemon.subscribe();
 
     loop {
         tokio::select! {
@@ -163,6 +163,20 @@ async fn run(request: &Value, daemon: &Daemon) -> Result<Value, String> {
         }
         "unlock_disable" => {
             daemon.disable_unlock(fingerprint.ok_or("No phone")?)?;
+            Ok(Value::Null)
+        }
+        "chat_list" => daemon.chat_list(fingerprint),
+        "chat_send" => daemon.chat_send(fingerprint, text("body").ok_or("No message")?),
+        "chat_delete" => {
+            daemon.chat_delete(fingerprint, text("message_id").ok_or("No message id")?)?;
+            Ok(Value::Null)
+        }
+        "chat_clear" => {
+            daemon.chat_clear(fingerprint)?;
+            Ok(Value::Null)
+        }
+        "chat_open" => {
+            daemon.set_chat_open(request.get("open").and_then(Value::as_bool).ok_or("No answer")?);
             Ok(Value::Null)
         }
         "quit" => {

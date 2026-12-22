@@ -7,7 +7,7 @@
 //! cargo run -p lis-daemon --example fake_phone -- [host] [port] [test.h264] [photo.jpg]
 
 use lis_core::video::h264::split_access_units;
-use lis_ffi::{ActionButton, ClientListener, ConnectionState, LisClient, MediaInfo, PcStats, PhoneStats, VideoConfig, VideoState};
+use lis_ffi::{ActionButton, ChatEntry, ClientListener, ConnectionState, LisClient, MediaInfo, PcStats, PhoneStats, VideoConfig, VideoState};
 use std::os::fd::IntoRawFd;
 use std::sync::{Arc, Once, OnceLock};
 use std::time::{Duration, Instant};
@@ -62,6 +62,10 @@ impl ClientListener for Listener {
     }
     fn on_route(&self, relayed: bool) {
         println!("route: {}", if relayed { "relay" } else { "direct" });
+    }
+    fn on_chat_changed(&self) {}
+    fn on_chat_message(&self, message: ChatEntry) {
+        println!("chat from pc: {}", message.body);
     }
     fn on_snap_request(&self) {
         println!("snap requested");

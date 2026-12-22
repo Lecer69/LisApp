@@ -6,7 +6,7 @@ use common::Pc;
 use lis_core::identity::Identity;
 use lis_core::tls;
 use lis_core::video::{read_packet, write_packet_async, Packet, VideoFrame, VideoInfo, CODEC_H264};
-use lis_ffi::{ActionButton, ClientListener, ConnectionState, LisClient, MediaCommand, MediaInfo, PcStats, PhoneStats, VideoConfig, VideoState};
+use lis_ffi::{ActionButton, ChatEntry, ClientListener, ConnectionState, LisClient, MediaCommand, MediaInfo, PcStats, PhoneStats, VideoConfig, VideoState};
 use serde_json::json;
 use std::os::fd::IntoRawFd;
 use std::path::PathBuf;
@@ -36,6 +36,8 @@ enum Heard {
     UnlockResult(bool, String),
     SnapRequest,
     Route(bool),
+    ChatChanged,
+    ChatMessage(ChatEntry),
 }
 
 #[derive(Clone)]
@@ -108,6 +110,12 @@ impl ClientListener for Listener {
     }
     fn on_route(&self, relayed: bool) {
         self.heard.lock().unwrap().push(Heard::Route(relayed));
+    }
+    fn on_chat_changed(&self) {
+        self.heard.lock().unwrap().push(Heard::ChatChanged);
+    }
+    fn on_chat_message(&self, message: ChatEntry) {
+        self.heard.lock().unwrap().push(Heard::ChatMessage(message));
     }
 }
 
@@ -1733,4 +1741,56 @@ fn back_home_the_phone_leaves_the_relay() {
     app.wait("the direct route", |heard| *heard == Heard::Route(false));
     app.state(ConnectionState::Connected);
     assert!(!app.client.is_relayed());
+}
+
+#[test]
+fn chat_works_live_offline_and_persists_across_relaunch() {
+    let (rt, pc) = start();
+    let mut app = App::new();
+    app.pair(&rt, &pc);
+    app.clear();
+
+    // Live phone -> PC
+    let sent = app.client.chat_send("https://archlinux.org 🚀".into()).unwrap();
+    assert!(sent.from_phone);
+    for _ in 0..200 {
+        let list = rt.block_on(pc.ok(json!({ "cmd": "chat_list" })));
+        if list["messages"].as_array().unwrap().len() == 1 {
+            assert_eq!(list["messages"][0]["body"], json!("https://archlinux.org 🚀"));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Live PC -> phone
+    rt.block_on(pc.ok(json!({ "cmd": "chat_send", "body": "from pc 😀" })));
+    app.wait("pc message", |heard| matches!(heard, Heard::ChatMessage(m) if !m.from_phone && m.body == "from pc 😀"));
+    assert_eq!(app.client.chat_messages().len(), 2);
+
+    // Offline both ways, then reconnect
+    app.client.disconnect();
+    app.state(ConnectionState::Disconnected);
+    app.clear();
+    app.client.chat_send("offline phone".into()).unwrap();
+    rt.block_on(pc.ok(json!({ "cmd": "chat_send", "body": "offline pc" })));
+
+    app.client.connect("127.0.0.1".into(), pc.port);
+    app.state(ConnectionState::Connected);
+    app.wait("offline pc message", |heard| matches!(heard, Heard::ChatMessage(m) if m.body == "offline pc"));
+    for _ in 0..200 {
+        let list = rt.block_on(pc.ok(json!({ "cmd": "chat_list" })));
+        if list["messages"].as_array().unwrap().len() == 4 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(app.client.chat_messages().len(), 4);
+
+    // Persists across relaunch
+    app.relaunch();
+    assert_eq!(app.client.chat_messages().len(), 4);
+
+    // Unpair clears chat on phone
+    app.client.unpair();
+    assert!(app.client.chat_messages().is_empty());
 }

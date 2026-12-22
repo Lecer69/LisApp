@@ -1,5 +1,6 @@
 //! What the PC and the phone share: identity, the wire protocol, pairing and the session.
 
+pub mod chat;
 pub mod identity;
 pub mod names;
 pub mod pairing;

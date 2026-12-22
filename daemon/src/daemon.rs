@@ -2,6 +2,7 @@
 
 use crate::actions::{self, Action, Actions};
 use crate::camera::Camera;
+use crate::chat::ChatStore;
 use crate::media::Media;
 use crate::relay::RelaySettings;
 use crate::snap;
@@ -180,6 +181,7 @@ struct State {
     usb: UsbState,
     snap: SnapSettings,
     relay: RelayStatus,
+    chat_open: bool,
 }
 
 pub struct Daemon {
@@ -195,6 +197,7 @@ pub struct Daemon {
     /// after a newer one, and what's missing from it would look like a deletion.
     sync_order: Mutex<()>,
     actions: Actions,
+    chat: ChatStore,
     state: Mutex<State>,
     events: broadcast::Sender<String>,
     /// One queue, so messages to a phone arrive in the order they were made.
@@ -243,6 +246,7 @@ impl Daemon {
         let (events, _) = broadcast::channel(256);
         let sync = SyncStore::new(paths.shell_data.clone(), paths.data.join("sync-backups"));
         let actions = Actions::new(paths.shell_data.join("phone-actions.json"));
+        let chat = ChatStore::load(paths.data.join("chat.json"));
         let (outbox, mut queued) = mpsc::unbounded_channel::<(Handle, Message)>();
         tokio::spawn(async move {
             while let Some((handle, message)) = queued.recv().await {
@@ -260,6 +264,7 @@ impl Daemon {
             sync,
             sync_order: Mutex::new(()),
             actions,
+            chat,
             state: Mutex::new(State { trusted, ..Default::default() }),
             events,
             outbox,
@@ -515,6 +520,47 @@ impl Daemon {
         let link = state.links.get(&phone).filter(|link| link.paired).ok_or("The phone isn't connected")?;
         let _ = self.outbox.send((link.handle.clone(), Message::RingPhone { ring }));
         Ok(())
+    }
+
+    fn chat_phone(&self, fingerprint: Option<&str>) -> Result<String, String> {
+        let state = self.state.lock().unwrap();
+        self.pick_phone(&state, fingerprint).ok_or_else(|| "No paired phone".to_string())
+    }
+
+    pub fn chat_list(&self, fingerprint: Option<&str>) -> Result<Value, String> {
+        let phone = self.chat_phone(fingerprint)?;
+        Ok(json!({ "fingerprint": phone, "messages": self.chat.messages(&phone) }))
+    }
+
+    pub fn chat_send(&self, fingerprint: Option<&str>, body: &str) -> Result<Value, String> {
+        let phone = self.chat_phone(fingerprint)?;
+        let message = self.chat.append_local(&phone, body.to_string(), now_ms())?;
+        self.send_to(&phone, Message::ChatMessage(message.clone()));
+        self.publish("chat_message", json!({ "fingerprint": phone, "message": message }));
+        Ok(json!({ "fingerprint": phone, "message": message }))
+    }
+
+    pub fn chat_delete(&self, fingerprint: Option<&str>, id: &str) -> Result<(), String> {
+        let phone = self.chat_phone(fingerprint)?;
+        if let Some(messages) = self.chat.delete_one(&phone, id) {
+            self.send_to(&phone, Message::ChatDelete { ids: vec![id.to_string()] });
+            self.publish("chat_updated", json!({ "fingerprint": phone, "messages": messages }));
+        }
+        Ok(())
+    }
+
+    pub fn chat_clear(&self, fingerprint: Option<&str>) -> Result<(), String> {
+        let phone = self.chat_phone(fingerprint)?;
+        let (ids, messages) = self.chat.clear(&phone);
+        if !ids.is_empty() {
+            self.send_to(&phone, Message::ChatDelete { ids });
+            self.publish("chat_updated", json!({ "fingerprint": phone, "messages": messages }));
+        }
+        Ok(())
+    }
+
+    pub fn set_chat_open(&self, open: bool) {
+        self.state.lock().unwrap().chat_open = open;
     }
 
     fn doc_message(kind: &str, rev: String, doc: Value) -> Message {
@@ -863,6 +909,7 @@ impl Daemon {
                 }
             }
             self.send_to(&peer.fingerprint, Message::Actions { actions: self.actions.buttons() });
+            self.send_to(&peer.fingerprint, self.chat.sync_message(&peer.fingerprint));
             for message in self.media.greeting() {
                 self.send_to(&peer.fingerprint, message);
             }
@@ -933,6 +980,34 @@ impl Daemon {
                 self.publish_status();
             }
             Message::PhoneMessage { from, body } => notify(&format!("Message from {from}"), &body),
+            Message::ChatMessage(mut message) => {
+                message.from_phone = true;
+                if self.chat.receive_message(&peer.fingerprint, message.clone()) {
+                    self.publish("chat_message", json!({ "fingerprint": peer.fingerprint, "message": message }));
+                    if !self.state.lock().unwrap().chat_open {
+                        notify(&format!("Chat from {}", peer.name), &chat_preview(&message.body));
+                    }
+                }
+            }
+            Message::ChatDelete { ids } => {
+                if let Some(messages) = self.chat.delete_ids(&peer.fingerprint, &ids) {
+                    self.publish("chat_updated", json!({ "fingerprint": peer.fingerprint, "messages": messages }));
+                }
+            }
+            Message::ChatSync { messages, deleted } => {
+                if let Some((all, added)) = self.chat.merge_sync(&peer.fingerprint, messages, deleted) {
+                    self.publish("chat_updated", json!({ "fingerprint": peer.fingerprint, "messages": all }));
+                    let incoming: Vec<_> = added.into_iter().filter(|m| m.from_phone).collect();
+                    if !incoming.is_empty() && !self.state.lock().unwrap().chat_open {
+                        let preview = if incoming.len() == 1 {
+                            chat_preview(&incoming[0].body)
+                        } else {
+                            format!("{} new messages", incoming.len())
+                        };
+                        notify(&format!("Chat from {}", peer.name), &preview);
+                    }
+                }
+            }
             Message::SyncPush { kind, based_on, doc } => self.on_sync_push(&peer.fingerprint, kind, &based_on, doc),
             Message::MediaControl { action } => self.media.control(action),
             Message::RunAction { id } => self.run_action(&peer.fingerprint, id),
@@ -982,6 +1057,8 @@ impl Handler for Daemon {
         }
         self.save_trusted(&state);
         drop(state);
+        self.chat.forget(fingerprint);
+        self.publish("chat_updated", json!({ "fingerprint": fingerprint, "messages": [] }));
         self.camera.drop_phone(fingerprint);
     }
 
@@ -1036,6 +1113,18 @@ fn lock_screen() {
 /// `--` keeps text from the phone from being read as options.
 fn notify(title: &str, body: &str) {
     run_detached(Process::new("notify-send").args(["-a", "Lis App", "--", title, body]));
+}
+
+fn chat_preview(body: &str) -> String {
+    let flat: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for ch in flat.chars().take(180) {
+        out.push(ch);
+    }
+    if flat.chars().count() > 180 {
+        out.push('…');
+    }
+    out
 }
 
 fn run_detached(command: &mut Process) {
